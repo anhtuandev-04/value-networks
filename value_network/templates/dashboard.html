@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Value Network</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background: #fff;
+            color: #333;
+            margin: 0;
+            padding: 24px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        .dashboard {
+            width: 100%;
+            max-width: 960px;
+        }
+
+        .chart-wrapper {
+            width: 100%;
+            height: 140px;
+            margin-bottom: 32px;
+        }
+
+        .video-container {
+            width: 100%;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 20px;
+            justify-content: center;
+            margin-bottom: 40px;
+        }
+
+        video {
+            max-width: 100%;
+            min-width: 320px;
+            height: auto;
+            border-radius: 12px;
+            border: 1px solid #f0f0f0;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+            display: block;
+        }
+
+        .info {
+            margin-top: 8px;
+            font-size: 12px;
+            color: #888;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .info-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        #current-value {
+            font-size: 13px;
+            font-weight: 600;
+            color: #333;
+            font-variant-numeric: tabular-nums;
+            transition: color 0.15s;
+        }
+
+        #video-names {
+            font-style: italic;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="dashboard">
+        <div id="video-grid" class="video-container">
+            <!-- videos dynamic -->
+        </div>
+
+        <div class="chart-wrapper">
+            <canvas id="value-chart"></canvas>
+        </div>
+
+        <div class="chart-wrapper" id="std-chart-wrapper">
+            <canvas id="std-chart"></canvas>
+        </div>
+
+        <div class="info">
+            <div class="info-row">
+                <span id="video-names"></span>
+                <div style="display: flex; flex-direction: column; align-items: flex-end;">
+                    <span id="current-value">Value: --</span>
+                    <span id="current-std" style="font-size: 11px; color: #aaa; font-weight: 400;">Std: --</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const videoGrid = document.getElementById('video-grid');
+        const valueLabel = document.getElementById('current-value');
+        const stdLabel = document.getElementById('current-std');
+        const videoNamesLabel = document.getElementById('video-names');
+
+        let chart;
+        let stdChart;
+        let valueData = [];
+        let stdData = [];
+        let lastValue = null;
+        let lastStd = null;
+        let videos = [];
+        let primaryVideo = null;
+
+        const playheadPlugin = {
+            id: 'playhead',
+            afterDraw: (chartInstance) => {
+                if (!primaryVideo) return;
+                const ctx = chartInstance.ctx;
+                const xAxis = chartInstance.scales.x;
+                const yAxis = chartInstance.scales.y;
+                const duration = primaryVideo.duration;
+                if (!duration || valueData.length === 0) return;
+
+                const currentFrame = (primaryVideo.currentTime / duration) * (valueData.length - 1);
+                const x = xAxis.getPixelForValue(currentFrame);
+
+                ctx.save();
+                ctx.beginPath();
+                ctx.moveTo(x, yAxis.top);
+                ctx.lineTo(x, yAxis.bottom);
+                ctx.lineWidth = 1.5;
+                ctx.strokeStyle = '#ff3b30';
+                ctx.stroke();
+                ctx.restore();
+            }
+        };
+
+        async function init() {
+            const response = await fetch('/data');
+            const json = await response.json();
+            valueData = json.values;
+            stdData = json.stds;
+            videoNamesLabel.textContent = json.filenames.join(' | ');
+
+            // create videos
+            for (let i = 0; i < json.num_videos; i++) {
+                const videoEl = document.createElement('video');
+                videoEl.muted = true;
+                videoEl.loop = true;
+                videoEl.playsInline = true;
+                if (i === 0) {
+                    videoEl.controls = true;
+                    videoEl.autoplay = true;
+                    primaryVideo = videoEl;
+                }
+
+                const sourceEl = document.createElement('source');
+                sourceEl.src = `/video/${i}`;
+                sourceEl.type = 'video/mp4';
+                videoEl.appendChild(sourceEl);
+                videoGrid.appendChild(videoEl);
+                videos.push(videoEl);
+            }
+
+            // sync videos
+            if (primaryVideo) {
+                primaryVideo.addEventListener('play', () => {
+                    videos.forEach(v => v !== primaryVideo && v.play());
+                });
+                primaryVideo.addEventListener('pause', () => {
+                    videos.forEach(v => v !== primaryVideo && v.pause());
+                });
+                primaryVideo.addEventListener('seeking', () => {
+                    videos.forEach(v => v !== primaryVideo && (v.currentTime = primaryVideo.currentTime));
+                });
+                primaryVideo.addEventListener('ratechange', () => {
+                    videos.forEach(v => v !== primaryVideo && (v.playbackRate = primaryVideo.playbackRate));
+                });
+            }
+
+            const ctx = document.getElementById('value-chart').getContext('2d');
+            chart = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: valueData.map((_, i) => i),
+                    datasets: [{
+                        label: 'Predicted Mean (Value)',
+                        data: valueData,
+                        borderColor: '#5856d6',
+                        backgroundColor: 'rgba(88, 86, 214, 0.05)',
+                        borderWidth: 2,
+                        pointRadius: 0,
+                        fill: true,
+                        tension: 0.3
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    animation: false,
+                    interaction: { intersect: false, mode: 'index' },
+                    scales: {
+                        x: { type: 'linear', min: 0, max: valueData.length - 1, display: false },
+                        y: {
+                            grid: { color: 'rgba(0,0,0,0.04)' },
+                            title: { display: true, text: 'Mean Value', font: { size: 10, weight: '600' } },
+                            ticks: { color: '#999', font: { size: 10 } }
+                        }
+                    },
+                    plugins: { legend: { display: false } },
+                    onClick: (e) => {
+                        const xAxis = chart.scales.x;
+                        const frame = xAxis.getValueForPixel(e.x);
+                        if (primaryVideo && primaryVideo.duration) {
+                            primaryVideo.currentTime = (frame / (valueData.length - 1)) * primaryVideo.duration;
+                        }
+                    }
+                },
+                plugins: [playheadPlugin]
+            });
+
+            if (stdData) {
+                const stdCtx = document.getElementById('std-chart').getContext('2d');
+                stdChart = new Chart(stdCtx, {
+                    type: 'line',
+                    data: {
+                        labels: stdData.map((_, i) => i),
+                        datasets: [{
+                            label: 'Predicted Uncertainty (std)',
+                            data: stdData,
+                            borderColor: '#ff9500',
+                            backgroundColor: 'rgba(255, 149, 0, 0.05)',
+                            borderWidth: 2,
+                            pointRadius: 0,
+                            fill: true,
+                            tension: 0.3
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        animation: false,
+                        interaction: { intersect: false, mode: 'index' },
+                        scales: {
+                            x: { type: 'linear', min: 0, max: stdData.length - 1, display: false },
+                            y: {
+                                grid: { color: 'rgba(0,0,0,0.04)' },
+                                title: { display: true, text: 'Uncertainty (Std)', font: { size: 10, weight: '600' } },
+                                ticks: { color: '#999', font: { size: 10 } }
+                            }
+                        },
+                        plugins: { legend: { display: false } },
+                        onClick: (e) => {
+                            const xAxis = stdChart.scales.x;
+                            const frame = xAxis.getValueForPixel(e.x);
+                            if (primaryVideo && primaryVideo.duration) {
+                                primaryVideo.currentTime = (frame / (stdData.length - 1)) * primaryVideo.duration;
+                            }
+                        }
+                    },
+                    plugins: [playheadPlugin]
+                });
+            } else {
+                document.getElementById('std-chart-wrapper').style.display = 'none';
+            }
+
+            function animate() {
+                if (primaryVideo) {
+                    if (chart) chart.draw();
+                    if (stdChart) stdChart.draw();
+                    const duration = primaryVideo.duration;
+                    if (duration && valueData.length > 0) {
+                        const progress = primaryVideo.currentTime / duration;
+                        const frame = Math.round(progress * (valueData.length - 1));
+                        const safe = Math.max(0, Math.min(frame, valueData.length - 1));
+                        const val = valueData[safe];
+
+                        if ((val !== lastValue || (stdData && stdData[safe] !== lastStd)) && val !== undefined) {
+                            lastValue = val;
+                            valueLabel.textContent = `Value: ${val.toFixed(4)}`;
+                            valueLabel.style.color = '#000';
+
+                            if (stdData) {
+                                const std = stdData[safe];
+                                lastStd = std;
+                                stdLabel.textContent = `Std: ${std.toFixed(4)}`;
+                                stdLabel.style.display = 'block';
+                            } else {
+                                stdLabel.style.display = 'none';
+                            }
+
+                            setTimeout(() => { valueLabel.style.color = '#333'; }, 150);
+                        }
+                    }
+                }
+                requestAnimationFrame(animate);
+            }
+            animate();
+        }
+
+        init();
+    </script>
+</body>
+
+</html>
